@@ -10,6 +10,9 @@ applied to agent runs. See [Related work](#related-work).
 
 Built for the DEV × Sentry Agent Tracing Challenge. All transactions, banks and policies are fictional.
 
+Write-up: [Five Wrong Transfer Approvals Were Stored. Checking What Each Agent Read Stopped All Five.](https://dev.to/seodongok/five-wrong-transfer-approvals-were-stored-checking-what-each-agent-read-stopped-all-five-2pho)
+· Demo video (100 s): [youtu.be/HvyOlByEClo](https://youtu.be/HvyOlByEClo)
+
 ## How it works
 
 ```
@@ -26,12 +29,15 @@ Funds Check (code)  Risk Agent (LLM)  Policy Agent (LLM)  Decision Agent (LLM)
 - An agent that answers without reading its required data fails validation (no free pass for an empty read set).
 - Code holds the final call to the analyses it was based on: an approval the Policy and Risk results
   don't support goes to review.
-- After `maxReplays` (2) the transfer goes to manual review, recorded as not validated.
+- After `maxReplays` (2), or at once if a key it read was deleted, the transfer goes to manual review,
+  recorded as not validated.
+- A round that cannot commit (an agent failed or skipped a required read) still checks the reads it has,
+  so a stale reader reruns in the same round.
 
-What it guarantees: every **tracked read** behind a decision stored with `validated = true` was current
-when the decision was inserted. A review stored after `maxReplays` (`validated = false`) carries no such
-guarantee; it is a hand-off to a person. It does not check that the model interpreted the text correctly, and it does not roll back
-side effects outside the decisions table.
+What it guarantees: every **tracked read** behind a decision stored with `validated = true` was
+current when the decision was inserted. A review stored without validation (`validated = false`)
+carries no such guarantee; it is a hand-off to a person. It does not check that the model
+interpreted the text correctly, and it does not roll back side effects outside the decisions table.
 
 ## Scenario
 
