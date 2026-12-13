@@ -94,14 +94,16 @@ export class EchoTraceRuntime {
               return r && (r.error !== undefined || r.state.missing(a.required(tx)).length > 0);
             })
             .map((a) => a.name);
-          const check: CommitResult = ungrounded.length
-            ? { committed: false, stale: [] }
-            : await this.validateAndCommit(row);
+          // A run with a missing read or a failed agent cannot commit, but its other reads are still
+          // checked, so a stale reader reruns in the same round instead of using up another replay.
+          const check: CommitResult = await this.validateAndCommit(row, ungrounded.length === 0);
           if (check.committed) return finish(row.outcome);
 
           const stale = [...new Set(check.stale.map((s) => s.key))];
           staleKeys.push(...stale.filter((k) => !staleKeys.includes(k)));
-          if (replays >= this.options.maxReplays) {
+          // A deleted key cannot be read again, so no replay can validate this run.
+          const deleted = check.stale.some((s) => s.currentVersion === null);
+          if (deleted || replays >= this.options.maxReplays) {
             // Could not get a validated run: hand it to a human, and say it was not validated.
             await this.store.recordUnvalidated({ ...row, outcome: 'review', validated: false });
             return finish('review');
@@ -147,17 +149,20 @@ export class EchoTraceRuntime {
     return round;
   }
 
-  private validateAndCommit(row: DecisionRow): Promise<CommitResult> {
+  /** With `commit` false (the run is not complete), only reports stale reads. */
+  private validateAndCommit(row: DecisionRow, commit: boolean): Promise<CommitResult> {
     return Sentry.startSpan(
       {
         name: 'echotrace.validate_commit',
         op: 'echotrace.validate',
-        attributes: { 'echotrace.read_set.size': row.readSet.length },
+        attributes: { 'echotrace.read_set.size': row.readSet.length, 'echotrace.commit_attempted': commit },
       },
       async (span) => {
-        const result = await this.store.commitIfFresh(row);
+        const result: CommitResult = commit
+          ? await this.store.commitIfFresh(row)
+          : { committed: false, stale: await this.store.staleReads(row.readSet) };
         span.setAttribute('echotrace.committed', result.committed);
-        if (!result.committed) {
+        if (!result.committed && result.stale.length > 0) {
           const stale = result.stale.map((s) => `${s.key}@v${s.readVersion}->v${s.currentVersion}`);
           span.setAttribute('echotrace.stale', stale);
           span.setStatus({ code: 2, message: 'stale_state' });

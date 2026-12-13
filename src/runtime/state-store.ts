@@ -82,18 +82,10 @@ export class StateStore {
         'SELECT key, version, hash FROM state WHERE key = ANY($1) ORDER BY key FOR SHARE',
         [[...new Set(row.readSet.map((d) => d.key))]],
       );
-      const current = new Map(rows.map((r) => [r.key, r]));
-      // Every read is checked, not one per key: two agents may have read the same key through
-      // different caches at different versions. Hash too, in case a version number was reused.
-      const stale = new Map<string, StaleKey>();
-      for (const d of row.readSet) {
-        const now = current.get(d.key);
-        if (now?.version === d.version && now.hash === d.hash) continue;
-        stale.set(`${d.key}@${d.version}`, { key: d.key, readVersion: d.version, currentVersion: now?.version ?? null });
-      }
-      if (stale.size > 0) {
+      const stale = findStale(row.readSet, rows);
+      if (stale.length > 0) {
         await client.query('ROLLBACK');
-        return { committed: false, stale: [...stale.values()] };
+        return { committed: false, stale };
       }
       await onLocked?.();
       await insertDecision(client, row);
@@ -107,10 +99,35 @@ export class StateStore {
     }
   }
 
+  /** The stale reads in a read set, without committing anything (a run that cannot commit yet). */
+  async staleReads(readSet: Dependency[]): Promise<StaleKey[]> {
+    const { rows } = await this.pool.query<{ key: string; version: number; hash: string }>(
+      'SELECT key, version, hash FROM state WHERE key = ANY($1)',
+      [[...new Set(readSet.map((d) => d.key))]],
+    );
+    return findStale(readSet, rows);
+  }
+
   /** Records a decision without validation: the baseline (no EchoTrace) and hand-offs to review. */
   async recordUnvalidated(row: DecisionRow): Promise<void> {
     await insertDecision(this.pool, row);
   }
+}
+
+/**
+ * Every read is checked, not one per key: two agents may have read the same key through different
+ * caches at different versions. Hash too, in case a version number was reused. A deleted key is
+ * stale with currentVersion null.
+ */
+function findStale(readSet: Dependency[], rows: { key: string; version: number; hash: string }[]): StaleKey[] {
+  const current = new Map(rows.map((r) => [r.key, r]));
+  const stale = new Map<string, StaleKey>();
+  for (const d of readSet) {
+    const now = current.get(d.key);
+    if (now?.version === d.version && now.hash === d.hash) continue;
+    stale.set(`${d.key}@${d.version}`, { key: d.key, readVersion: d.version, currentVersion: now?.version ?? null });
+  }
+  return [...stale.values()];
 }
 
 function insertDecision(db: pg.Pool | pg.PoolClient, row: DecisionRow) {

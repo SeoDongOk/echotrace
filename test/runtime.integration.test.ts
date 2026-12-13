@@ -112,6 +112,33 @@ describe('EchoTrace runtime', () => {
     expect(result).toMatchObject({ outcome: 'approved', replays: 1 });
   });
 
+  it('checks the reads it has even when another agent must rerun, and replays both in one round', async () => {
+    await injectStaleCache(store, nodes);
+    const mock = createMockModel();
+    let failures = 1;
+    const riskFailsOnce = new MockLanguageModelV4({
+      doGenerate: async (options) => {
+        const isRisk = (options.tools ?? []).some((t) => t.name === 'getRiskProfile');
+        if (isRisk && failures-- > 0) throw new Error('model unavailable');
+        return mock.doGenerate(options);
+      },
+    });
+    const result = await runtime(riskFailsOnce).evaluate(SAMPLE_TX);
+    expect(new Set(result.replayed[0])).toEqual(new Set([RISK_AGENT, POLICY_AGENT, DECISION_AGENT]));
+    expect(result).toMatchObject({ outcome: 'review', replays: 1, staleKeys: [COMPLIANCE_KEY] });
+    const { rows } = await pool.query('SELECT outcome, validated FROM decisions');
+    expect(rows).toEqual([{ outcome: 'review', validated: true }]);
+  });
+
+  it('hands a run whose read key was deleted to review instead of failing the request', async () => {
+    await injectStaleCache(store, nodes);
+    await pool.query('DELETE FROM state WHERE key = $1', [COMPLIANCE_KEY]);
+    const result = await runtime().evaluate(SAMPLE_TX);
+    expect(result).toMatchObject({ outcome: 'review', staleKeys: [COMPLIANCE_KEY] });
+    const { rows } = await pool.query('SELECT outcome, validated FROM decisions');
+    expect(rows).toEqual([{ outcome: 'review', validated: false }]);
+  });
+
   it('refuses to commit when the same key was read at two versions', async () => {
     const run = await runtime().evaluate(SAMPLE_TX);
     const { rows } = await pool.query('SELECT read_set FROM decisions WHERE run_id = $1', [run.runId]);
