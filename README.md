@@ -28,8 +28,9 @@ Funds Check (code)  Risk Agent (LLM)  Policy Agent (LLM)  Decision Agent (LLM)
   don't support goes to review.
 - After `maxReplays` (2) the transfer goes to manual review, recorded as not validated.
 
-What it guarantees: every **tracked read** behind a stored decision was current when the decision was
-inserted. It does not check that the model interpreted the text correctly, and it does not roll back
+What it guarantees: every **tracked read** behind a decision stored with `validated = true` was current
+when the decision was inserted. A review stored after `maxReplays` (`validated = false`) carries no such
+guarantee; it is a hand-off to a person. It does not check that the model interpreted the text correctly, and it does not roll back
 side effects outside the decisions table.
 
 ## Scenario
