@@ -40,6 +40,16 @@ export class EchoTraceRuntime {
   ) {}
 
   evaluate(tx: Transaction): Promise<EvaluationResult> {
+    const runId = randomUUID();
+    // One conversation per decision, replays included, so Sentry's Conversations view shows every
+    // round's model calls together. withScope keeps the id out of the next evaluation.
+    return Sentry.withScope((scope) => {
+      scope.setConversationId(runId);
+      return this.evaluateRun(tx, runId);
+    });
+  }
+
+  private evaluateRun(tx: Transaction, runId: string): Promise<EvaluationResult> {
     return Sentry.startSpan(
       {
         name: `echotrace.evaluate ${tx.id}`,
@@ -47,7 +57,6 @@ export class EchoTraceRuntime {
         attributes: { 'transaction.id': tx.id, 'echotrace.validate': this.options.validate },
       },
       async (span) => {
-        const runId = randomUUID();
         const runs = new Map<string, AgentRun>();
         const staleKeys: string[] = [];
         const replayed: string[][] = [];
@@ -57,7 +66,7 @@ export class EchoTraceRuntime {
         let errors = 0;
 
         for (let replays = 0; ; replays++) {
-          for (const run of await this.runAgents(tx, toRun, runs, replays)) {
+          for (const run of await this.runAgents(tx, toRun, runs, replays, runId)) {
             llmCalls += run.llmCalls;
             tokens.input += run.tokens.input;
             tokens.output += run.tokens.output;
@@ -121,7 +130,7 @@ export class EchoTraceRuntime {
   }
 
   /** Runs the named agents in dependency order; returns this round's runs. */
-  private async runAgents(tx: Transaction, names: Set<string>, runs: Map<string, AgentRun>, attempt: number) {
+  private async runAgents(tx: Transaction, names: Set<string>, runs: Map<string, AgentRun>, attempt: number, runId: string) {
     const round: AgentRun[] = [];
     for (const spec of this.agents.filter((a) => names.has(a.name))) {
       // ponytail: a failed funds check still runs the LLM agents; finalOutcome rejects anyway.
@@ -130,14 +139,21 @@ export class EchoTraceRuntime {
         {
           name: `echotrace.agent ${spec.name}`,
           op: 'echotrace.agent_run',
-          attributes: { 'gen_ai.agent.name': spec.name, 'echotrace.attempt': attempt, 'echotrace.node': spec.node },
+          attributes: {
+            'gen_ai.agent.name': spec.name,
+            'gen_ai.conversation.id': runId,
+            'echotrace.attempt': attempt,
+            'echotrace.node': spec.node,
+          },
         },
-        async (): Promise<AgentRun> => {
+        async (span): Promise<AgentRun> => {
           const state = new TrackedState(this.node(spec.node), spec.name);
           try {
             const { output, llmCalls: calls, tokens = NO_TOKENS } = await spec.run({ tx, state, model: this.model, results: runs });
             return { agent: spec.name, output, attempt, state, llmCalls: calls, tokens };
           } catch (error) {
+            span.setStatus({ code: 2, message: 'internal_error' });
+            span.setAttribute('error.type', error instanceof Error ? error.name : 'unknown');
             Sentry.captureException(error, { tags: { 'gen_ai.agent.name': spec.name } });
             return { agent: spec.name, output: undefined, attempt, state, llmCalls: 0, tokens: NO_TOKENS, error: String(error) };
           }
