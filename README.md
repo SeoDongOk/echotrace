@@ -1,6 +1,24 @@
+<div align="center">
+
 # EchoTrace
 
+**Check what each AI agent read before its decision is stored.**
+
 [![ci](https://github.com/SeoDongOk/echotrace/actions/workflows/ci.yml/badge.svg)](https://github.com/SeoDongOk/echotrace/actions/workflows/ci.yml)
+[![release](https://img.shields.io/github/v/release/SeoDongOk/echotrace)](https://github.com/SeoDongOk/echotrace/releases)
+[![license: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+![TypeScript](https://img.shields.io/badge/TypeScript-NestJS-3178c6)
+![Sentry Agent Tracing](https://img.shields.io/badge/Sentry-Agent%20Tracing-362d59)
+
+[**Write-up on DEV**](https://dev.to/seodongok/five-wrong-transfer-approvals-were-stored-checking-what-each-agent-read-stopped-all-five-2pho)
+· [**Demo video**](https://youtu.be/HvyOlByEClo)
+· [How it works](#how-it-works)
+· [Sentry](#what-to-look-for-in-sentry)
+· [Experiment](#experiment)
+
+<img src="docs/images/cover.png" alt="Five wrong approvals stored, then zero: no-validation 5/5, full-replay 0/5, echotrace 0/5 (gemini-3.5-flash-lite, 5 runs per arm)" width="820">
+
+</div>
 
 An agent runtime that records **what state each AI agent actually read** (key, version, hash, node),
 validates that read set against the source of truth **in the same transaction as the commit**, and
@@ -12,8 +30,11 @@ applied to agent runs. See [Related work](#related-work).
 
 Built for the DEV × Sentry Agent Tracing Challenge. All transactions, banks and policies are fictional.
 
+### Demo video (100 s)
+
+<a href="https://youtu.be/HvyOlByEClo"><img src="https://img.youtube.com/vi/HvyOlByEClo/maxresdefault.jpg" alt="EchoTrace demo video on YouTube" width="560"></a>
+
 Write-up: [Five Wrong Transfer Approvals Were Stored. Checking What Each Agent Read Stopped All Five.](https://dev.to/seodongok/five-wrong-transfer-approvals-were-stored-checking-what-each-agent-read-stopped-all-five-2pho)
-· Demo video (100 s): [youtu.be/HvyOlByEClo](https://youtu.be/HvyOlByEClo)
 
 **Result** (`gemini-3.5-flash-lite`, 5 runs per arm, the same stale cache; full table in [Experiment](#experiment)):
 
@@ -32,13 +53,22 @@ pnpm demo                     # prints the arm table; SENTRY_DSN=<your dsn> pnpm
 
 ## How it works
 
-```
-Funds Check (code)  Risk Agent (LLM)  Policy Agent (LLM)  Decision Agent (LLM)
-        \                 |                 |                    /
-         every data read goes through TrackedState -> read set {key, version, hash, node}
-                                     |
-            validate + commit in one Postgres transaction (SELECT ... FOR SHARE)
-              fresh -> commit         stale -> rerun the affected agents
+```mermaid
+flowchart TB
+  subgraph run["one round"]
+    F["Funds Check (code)"]
+    R["Risk Agent (LLM)"]
+    P["Policy Agent (LLM)"]
+    D["Decision Agent (LLM)"]
+    R --> D
+    P --> D
+  end
+  run -- "every data read" --> T["TrackedState<br/>read set: key, version, hash, node"]
+  T --> V{"validate + commit<br/>one Postgres transaction<br/>SELECT ... FOR SHARE"}
+  V -- fresh --> C[("decision stored<br/>validated = true")]
+  V -- stale --> RR["rerun the agents that read a stale key<br/>+ the agents that depend on them"]
+  RR --> run
+  RR -. "after 2 replays" .-> M[("manual review<br/>validated = false")]
 ```
 
 - Numbers (balance, hard cap) are checked by code. Models only judge what needs reading:
