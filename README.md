@@ -60,7 +60,7 @@ interpreted the text correctly, and it does not roll back side effects outside t
 
 | span (`op`) | attributes | what it tells you |
 |---|---|---|
-| `echotrace.evaluate` | `transaction.id`, `echotrace.outcome`, `echotrace.replays`, `echotrace.stale_keys` | one transfer decision, all rounds |
+| `echotrace.evaluate` | `transaction.id`, `echotrace.validate`, `echotrace.outcome`, `echotrace.replays`, `echotrace.llm_calls`, `echotrace.stale_keys` | one transfer decision, all rounds |
 | `echotrace.agent_run` | `gen_ai.agent.name`, `echotrace.attempt` (0 = first run), `echotrace.node`; error status and `error.type` when the agent threw | one agent run; `attempt` > 0 is a replay |
 | `state.read` | `state.key`, `state.version`, `state.hash`, `state.node`, `state.source` | what the agent read, and from which node. `state.source` is `cache` for a cache hit (no `db` child span) or `store` for a load from Postgres |
 | `echotrace.validate` | `echotrace.committed`, `echotrace.stale` (`key@v103->v104`), `echotrace.commit_attempted` | the read-set check; status `stale_state` when it failed |
@@ -69,6 +69,36 @@ interpreted the text correctly, and it does not roll back side effects outside t
 Each decision is one **conversation** (`gen_ai.conversation.id` = the run id), so the Conversations
 view shows a decision's first round and its replays together. A failed check also raises a
 `StaleReadError` issue, grouped by stale key.
+
+The trace of one decision (Gemini run): the commit check finds a stale read, rolls back, and only
+Policy and Decision rerun.
+
+![Sentry trace: echotrace.validate with committed=false and stale compliance:overseas_transfer@v103->v104, BEGIN/ROLLBACK, then only Policy and Decision rerun](docs/images/trace-validate-fails-then-rerun.png)
+
+The same decision in the Conversations view: the first round approved from the stale v103 notice
+(not stored), the replay read v104 and held the transfer for review (stored).
+
+![Sentry Conversations view: first round approved from v103, replay held for review from v104](docs/images/conversation-round-and-replay.png)
+
+![Sentry issue: StaleReadError for compliance:overseas_transfer](docs/images/stale-read-issue.png)
+
+### Monitoring
+
+The same signals work without opening a trace:
+
+- **Alert**: an issue alert on `StaleReadError` (new issue or regression, `exception.type` equals
+  `StaleReadError`).
+- **Dashboard** (Spans dataset, attributes the runtime already sends). The screenshot is from 15
+  mock-model runs (3 per arm):
+
+| widget | query | grouped by |
+|---|---|---|
+| reads by source | `span.op:state.read`, `count()` | `state.node`, `state.source` |
+| commit checks | `span.op:echotrace.validate`, `count()` | `echotrace.committed` (boolean) |
+| stored decisions | `span.op:echotrace.evaluate`, `count()` | `echotrace.validate` (boolean), `echotrace.outcome` |
+| model calls per decision | `span.op:echotrace.evaluate`, `count()`, `avg(echotrace.llm_calls)` | `echotrace.replays` |
+
+![Sentry dashboard: reads by cache or store, refused commit checks, stored outcomes by validation, model calls by replays](docs/images/dashboard-stale-reads.png)
 
 ## Scenario
 
