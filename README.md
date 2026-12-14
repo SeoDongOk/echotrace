@@ -62,7 +62,7 @@ interpreted the text correctly, and it does not roll back side effects outside t
 |---|---|---|
 | `echotrace.evaluate` | `transaction.id`, `echotrace.outcome`, `echotrace.replays`, `echotrace.stale_keys` | one transfer decision, all rounds |
 | `echotrace.agent_run` | `gen_ai.agent.name`, `echotrace.attempt` (0 = first run), `echotrace.node`; error status and `error.type` when the agent threw | one agent run; `attempt` > 0 is a replay |
-| `state.read` | `state.key`, `state.version`, `state.hash`, `state.node` | what the agent read, and from which node's cache. A cache hit has no `db` child span |
+| `state.read` | `state.key`, `state.version`, `state.hash`, `state.node`, `state.source` | what the agent read, and from which node. `state.source` is `cache` for a cache hit (no `db` child span) or `store` for a load from Postgres |
 | `echotrace.validate` | `echotrace.committed`, `echotrace.stale` (`key@v103->v104`), `echotrace.commit_attempted` | the read-set check; status `stale_state` when it failed |
 | `gen_ai.*` (AI SDK, `vercelAIIntegration`) | model, tool calls, token usage | the model and tool calls |
 
