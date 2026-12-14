@@ -12,38 +12,45 @@
 
 [**Write-up on DEV**](https://dev.to/seodongok/five-wrong-transfer-approvals-were-stored-checking-what-each-agent-read-stopped-all-five-2pho)
 · [**Demo video**](https://youtu.be/HvyOlByEClo)
+· [Quick start](#quick-start)
 · [How it works](#how-it-works)
 · [Sentry](#what-to-look-for-in-sentry)
 · [Experiment](#experiment)
+· [FAQ](#faq)
 
 <img src="docs/images/cover.png" alt="Five wrong approvals stored, then zero: no-validation 5/5, full-replay 0/5, echotrace 0/5 (gemini-3.5-flash-lite, 5 runs per arm)" width="820">
 
+<i>Wrong transfer approvals written to the decisions table. <code>gemini-3.5-flash-lite</code>, 5 runs per arm,
+the same stale cache. Full table in <a href="#experiment">Experiment</a>.</i>
+
 </div>
 
-An agent runtime that records **what state each AI agent actually read** (key, version, hash, node),
-validates that read set against the source of truth **in the same transaction as the commit**, and
-on a mismatch **reruns the agents that read a stale key, plus the agents declared to depend on them**.
-Every step is traced with Sentry Agent Tracing.
+EchoTrace is an agent runtime that records what state each AI agent read and checks it when the
+decision is committed. If something an agent read has changed, the decision is not stored, and the
+agents that read it rerun. Every step is traced with Sentry Agent Tracing.
+
+## Highlights
+
+- **Read sets.** Every read records key, version, hash and node (`TrackedState`), including reads served from a node's cache.
+- **Checked at commit.** The read set is validated in the same Postgres transaction as the decision insert
+  (`SELECT ... FOR SHARE`). An agent that skipped a required read fails too.
+- **Selective replay.** Only the agents that read a stale key, plus the agents that depend on them, rerun:
+  13 LLM calls against 15 for rerunning everything ([Experiment](#experiment)).
+- **Visible in Sentry.** Spans for every read, check and replay, a `StaleReadError` issue, an alert and
+  a dashboard ([What to look for in Sentry](#what-to-look-for-in-sentry)).
+- **Runs without an API key.** A mock model stands in for Gemini; Postgres runs in Docker.
 
 The mechanism is optimistic concurrency control (read-set validation at commit, Kung & Robinson 1981)
-applied to agent runs. See [Related work](#related-work).
+applied to agent runs. See [Related work](#related-work). Built for the DEV × Sentry Agent Tracing
+Challenge. All transactions, banks and policies are fictional.
 
-Built for the DEV × Sentry Agent Tracing Challenge. All transactions, banks and policies are fictional.
+Watch the 100-second demo:
 
-### Demo video (100 s)
+<a href="https://youtu.be/HvyOlByEClo"><img src="https://img.youtube.com/vi/HvyOlByEClo/maxresdefault.jpg" alt="EchoTrace demo video on YouTube" width="45%"></a>
 
-<a href="https://youtu.be/HvyOlByEClo"><img src="https://img.youtube.com/vi/HvyOlByEClo/maxresdefault.jpg" alt="EchoTrace demo video on YouTube" width="560"></a>
+## Quick start
 
-Write-up: [Five Wrong Transfer Approvals Were Stored. Checking What Each Agent Read Stopped All Five.](https://dev.to/seodongok/five-wrong-transfer-approvals-were-stored-checking-what-each-agent-read-stopped-all-five-2pho)
-
-**Result** (`gemini-3.5-flash-lite`, 5 runs per arm, the same stale cache; full table in [Experiment](#experiment)):
-
-| | wrong approvals stored | LLM calls | tokens in / out |
-|---|---|---|---|
-| no validation (the usual setup) | **5/5** | 7 | 2,106 / 327 |
-| EchoTrace | **0/5** | 13 | 4,492 / 655 |
-
-**Try it without any API key** (Docker for Postgres; the mock model stands in for Gemini):
+No API key needed (Docker for Postgres; the mock model stands in for Gemini):
 
 ```
 docker compose up -d --wait   # Postgres on :5433, schema loaded
@@ -189,6 +196,9 @@ tier's daily limit (`experiments/results/2026-12-13T08-27-05-655Z-gemini-3.5-fla
 
 ## Optional: the policy agent on another machine
 
+<details>
+<summary>Run node-c as a separate process (setup and network notes)</summary>
+
 The node caches above are simulated in one process. node-c (Policy Agent) can also run as a separate
 process, e.g. on a Raspberry Pi. It keeps its own cache, reads misses from the orchestrator's
 `GET /state/:key` and evicts keys on `GET /state/invalidations` (SSE, fed by Postgres `NOTIFY`).
@@ -215,6 +225,30 @@ sudo iptables -A OUTPUT -d <orchestrator-ip> -p tcp --dport 3000 -j DROP
 
 The tests simulate this by stopping the feed; the iptables path has not been run on hardware.
 
+</details>
+
+## FAQ
+
+**Does it only catch a stale cache?** No. It catches any change between the read and the commit. A test
+changes the notice from another writer while the run is in flight, with a fresh cache, and the check
+still refuses the commit (`test/runtime.integration.test.ts`).
+
+**Does it understand that a reworded notice means the same thing?** No. It compares versions and
+hashes, not meaning. A reworded notice is a new version, so the agents that read it rerun and the
+outcome stays the same. That costs extra model calls but never stores a decision based on an old
+version (same test file).
+
+**How do I tell a cache read from a database read in a trace?** A cache hit has no `db` child span.
+Every `state.read` span carries `state.source` (`cache` or `store`), and the read set stored with
+the decision keeps it too.
+
+**Does selective replay save more with more agents?** It reruns only the stale branch. With five
+independent checkers and one aggregator, a stale key read by one checker reruns that checker and the
+aggregator (`test/replay-planner.test.ts`). In the demo scenario the saving is small: 13 calls against 15.
+
+**Does it check that the model read the text correctly?** No. It guarantees the reads were current
+when the decision was stored, not that the model interpreted them correctly. The control arms check that.
+
 ## Related work
 
 - Mraz, Şerban, Psarakis, Kulahcioglu Ozkan, Katsifodimos. [Tracking State Footprints: How Agents Can Transact](https://arxiv.org/abs/2610.03140). arXiv:2610.03140, 2026.
@@ -228,3 +262,7 @@ The tests simulate this by stopping the feed; the iptables path has not been run
 - LangGraph [time travel](https://docs.langchain.com/oss/python/langgraph/use-time-travel): rerun or fork
   a graph from an earlier checkpoint. EchoTrace instead decides *whether* and *which* agents rerun from
   the versions of the external data they read.
+
+## License
+
+[MIT](LICENSE)
