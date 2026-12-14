@@ -25,6 +25,7 @@ export const DependencySchema = z.object({
   hash: z.string(),
   node: z.string(),
   observedAt: z.number(),
+  source: z.enum(['cache', 'store']).optional(),
 });
 
 /** POST /agents/:name/run */

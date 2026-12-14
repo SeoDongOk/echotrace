@@ -130,6 +130,44 @@ describe('EchoTrace runtime', () => {
     expect(rows).toEqual([{ outcome: 'review', validated: true }]);
   });
 
+  it('catches a notice changed by another writer while the run is in flight, with no stale cache', async () => {
+    const mock = createMockModel();
+    let written = false;
+    const writesDuringDecision = new MockLanguageModelV4({
+      doGenerate: async (options) => {
+        const isDecision = (options.tools ?? []).some((t) => t.name === 'getAgentResult');
+        if (isDecision && !written) {
+          written = true; // Policy already read v103 from the store; the notice changes before the commit
+          await store.put(COMPLIANCE_KEY, COMPLIANCE_V104);
+          await nodes.get('node-c')!.refresh([COMPLIANCE_KEY]); // the invalidation arrives: caches are fresh
+        }
+        return mock.doGenerate(options);
+      },
+    });
+    const result = await runtime(writesDuringDecision).evaluate(SAMPLE_TX);
+    expect(result.staleKeys).toEqual([COMPLIANCE_KEY]);
+    expect(result.replayed).toEqual([[POLICY_AGENT, DECISION_AGENT]]);
+    expect(result.outcome).toBe('review');
+    const { rows } = await pool.query('SELECT outcome, validated FROM decisions');
+    expect(rows).toEqual([{ outcome: 'review', validated: true }]);
+  });
+
+  it('replays on a reworded notice that means the same, and the outcome stays the same', async () => {
+    await store.put(COMPLIANCE_KEY, COMPLIANCE_V104);
+    await runtime().evaluate(SAMPLE_TX); // node-c now caches v104
+    await pool.query('TRUNCATE decisions');
+    const reworded = {
+      text:
+        'From 2026-12-01, any transfer routed through intermediary bank IB-204 is held for manual review ' +
+        'when the sender-payee relationship is not documented, whatever the amount.',
+    };
+    await store.put(COMPLIANCE_KEY, reworded); // same rule, new wording; the cache misses the update
+    const result = await runtime().evaluate(SAMPLE_TX);
+    // Validation compares versions and hashes, not meaning: it costs a replay, never a wrong decision.
+    expect(result).toMatchObject({ outcome: 'review', replays: 1, staleKeys: [COMPLIANCE_KEY] });
+    expect(result.replayed).toEqual([[POLICY_AGENT, DECISION_AGENT]]);
+  });
+
   it('hands a run whose read key was deleted to review instead of failing the request', async () => {
     await injectStaleCache(store, nodes);
     await pool.query('DELETE FROM state WHERE key = $1', [COMPLIANCE_KEY]);

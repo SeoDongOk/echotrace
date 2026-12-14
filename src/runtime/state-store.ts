@@ -15,6 +15,8 @@ export interface Dependency {
   hash: string;
   node: string;
   observedAt: number;
+  /** Served from the node's cache, or loaded from the store on a miss. */
+  source?: 'cache' | 'store';
 }
 
 export interface StaleKey {

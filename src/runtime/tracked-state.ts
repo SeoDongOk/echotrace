@@ -17,13 +17,15 @@ export class TrackedState {
   private readonly upstream: UpstreamRead[] = [];
 
   constructor(
-    private readonly cache: Pick<AgentNode, 'node' | 'get'>,
+    private readonly cache: Pick<AgentNode, 'node' | 'get' | 'has'>,
     private readonly agent: string,
   ) {}
 
   async read<T = unknown>(key: string): Promise<T> {
     return Sentry.startSpan({ name: `state.read ${key}`, op: 'state.read' }, async (span) => {
+      const cached = this.cache.has?.(key);
       const record = await this.cache.get(key);
+      const source = cached === undefined ? undefined : cached ? 'cache' : 'store';
       // Hash what the agent actually gets, not the hash the record claims (a remote node is sent records).
       const hash = hashValue(record.value);
       this.reads.push({
@@ -32,12 +34,14 @@ export class TrackedState {
         hash,
         node: this.cache.node,
         observedAt: Date.now(),
+        source,
       });
       span.setAttributes({
         'state.key': key,
         'state.version': record.version,
         'state.hash': hash,
         'state.node': this.cache.node,
+        ...(source && { 'state.source': source }),
         'gen_ai.agent.name': this.agent,
       });
       return record.value as T;

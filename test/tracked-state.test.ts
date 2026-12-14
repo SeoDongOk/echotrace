@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { NodeCache } from '../src/runtime/node-cache.js';
+import { NodeCache } from '../src/runtime/node-cache.js';
 import { hashValue } from '../src/runtime/state-store.js';
 import { TrackedState } from '../src/runtime/tracked-state.js';
 
@@ -21,6 +21,14 @@ describe('TrackedState', () => {
     const state = new TrackedState(lying, 'Policy Agent');
     await state.read('compliance:overseas_transfer');
     expect(state.readSet()[0].hash).toBe(hashValue({ rule: 'v103' }));
+  });
+
+  it('marks whether each read came from the node cache or from the store', async () => {
+    const node = new NodeCache('node-c', { get: async (key) => ({ key, version: 103, hash: 'h', value: { text: 'v103' } }) });
+    const state = new TrackedState(node, 'Policy Agent');
+    await state.read('compliance:overseas_transfer'); // miss: loaded from the store
+    await state.read('compliance:overseas_transfer'); // hit: served from the cache
+    expect(state.readSet().map((d) => d.source)).toEqual(['store', 'cache']);
   });
 
   it('hashes the same value the same regardless of key order (jsonb reorders keys)', () => {

@@ -25,6 +25,15 @@ describe('planReplay', () => {
     expect(planReplay([], readSets, AGENTS, [RISK_AGENT])).toEqual(new Set([RISK_AGENT, DECISION_AGENT]));
   });
 
+  it('reruns only the stale branch and the aggregator in a wider graph of independent checkers', () => {
+    // Hypothetical graph, not the demo scenario: five checkers that each read their own key, one aggregator.
+    const checkers = ['A', 'B', 'C', 'D', 'E'];
+    const spec = (name: string, dependsOn: string[]) => ({ name, dependsOn }) as unknown as (typeof AGENTS)[number];
+    const agents = [...checkers.map((c) => spec(c, [])), spec('Aggregator', checkers)];
+    const reads = new Map(checkers.map((c) => [c, [dep(`key:${c}`)]]));
+    expect(planReplay(['key:C'], reads, agents)).toEqual(new Set(['C', 'Aggregator']));
+  });
+
   it('reruns nothing when nothing is stale', () => {
     expect(planReplay([], readSets, AGENTS).size).toBe(0);
   });

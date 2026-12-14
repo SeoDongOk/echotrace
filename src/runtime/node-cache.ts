@@ -4,6 +4,8 @@ import type { StateRecord } from './state-store.js';
 export interface AgentNode {
   readonly node: string;
   get(key: string): Promise<StateRecord>;
+  /** Whether `key` is cached here (a remote node's cache lives in its own process). */
+  has?(key: string): boolean;
   /** Pull the current version of these keys from the source of truth. */
   refresh(keys: Iterable<string>): Promise<void>;
   clear(): void;
