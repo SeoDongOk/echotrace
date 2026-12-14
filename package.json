@@ -1,6 +1,6 @@
 {
   "name": "echotrace",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "Agent runtime that records what state each AI agent read, validates it before commit, and replays only the stale agents. Traced with Sentry.",
