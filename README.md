@@ -1,5 +1,7 @@
 # EchoTrace
 
+[![ci](https://github.com/SeoDongOk/echotrace/actions/workflows/ci.yml/badge.svg)](https://github.com/SeoDongOk/echotrace/actions/workflows/ci.yml)
+
 An agent runtime that records **what state each AI agent actually read** (key, version, hash, node),
 validates that read set against the source of truth **in the same transaction as the commit**, and
 on a mismatch **reruns the agents that read a stale key, plus the agents declared to depend on them**.
@@ -12,6 +14,21 @@ Built for the DEV × Sentry Agent Tracing Challenge. All transactions, banks and
 
 Write-up: [Five Wrong Transfer Approvals Were Stored. Checking What Each Agent Read Stopped All Five.](https://dev.to/seodongok/five-wrong-transfer-approvals-were-stored-checking-what-each-agent-read-stopped-all-five-2pho)
 · Demo video (100 s): [youtu.be/HvyOlByEClo](https://youtu.be/HvyOlByEClo)
+
+**Result** (`gemini-3.5-flash-lite`, 5 runs per arm, the same stale cache; full table in [Experiment](#experiment)):
+
+| | wrong approvals stored | LLM calls | tokens in / out |
+|---|---|---|---|
+| no validation (the usual setup) | **5/5** | 7 | 2,106 / 327 |
+| EchoTrace | **0/5** | 13 | 4,492 / 655 |
+
+**Try it without any API key** (Docker for Postgres; the mock model stands in for Gemini):
+
+```
+docker compose up -d --wait   # Postgres on :5433, schema loaded
+pnpm install
+pnpm demo                     # prints the arm table; SENTRY_DSN=<your dsn> pnpm demo sends the traces
+```
 
 ## How it works
 
@@ -39,6 +56,20 @@ current when the decision was inserted. A review stored without validation (`val
 carries no such guarantee; it is a hand-off to a person. It does not check that the model
 interpreted the text correctly, and it does not roll back side effects outside the decisions table.
 
+## What to look for in Sentry
+
+| span (`op`) | attributes | what it tells you |
+|---|---|---|
+| `echotrace.evaluate` | `transaction.id`, `echotrace.outcome`, `echotrace.replays`, `echotrace.stale_keys` | one transfer decision, all rounds |
+| `echotrace.agent_run` | `gen_ai.agent.name`, `echotrace.attempt` (0 = first run), `echotrace.node`; error status and `error.type` when the agent threw | one agent run; `attempt` > 0 is a replay |
+| `state.read` | `state.key`, `state.version`, `state.hash`, `state.node` | what the agent read, and from which node's cache. A cache hit has no `db` child span |
+| `echotrace.validate` | `echotrace.committed`, `echotrace.stale` (`key@v103->v104`), `echotrace.commit_attempted` | the read-set check; status `stale_state` when it failed |
+| `gen_ai.*` (AI SDK, `vercelAIIntegration`) | model, tool calls, token usage | the model and tool calls |
+
+Each decision is one **conversation** (`gen_ai.conversation.id` = the run id), so the Conversations
+view shows a decision's first round and its replays together. A failed check also raises a
+`StaleReadError` issue, grouped by stale key.
+
 ## Scenario
 
 ₩8,000,000 overseas transfer to payee P-77, routed through intermediary bank IB-204. The payee is
@@ -58,7 +89,9 @@ invalidation never reached that node.
 
 ```
 pnpm install
-createdb echotrace && createdb echotrace_test
+createdb echotrace && createdb echotrace_test   # or: docker compose up -d --wait, then
+                                                # DATABASE_URL / TEST_DATABASE_URL =
+                                                # postgres://postgres:echotrace@localhost:5433/echotrace
 cp .env.example .env        # SENTRY_DSN, AGENT_MODEL, GOOGLE_GENERATIVE_AI_API_KEY
 pnpm experiment:stale-cache # mock model by default: free
 pnpm test

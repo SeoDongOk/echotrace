@@ -10,6 +10,7 @@
     "start:node": "node --env-file-if-exists=.env --import ./dist/instrument.js dist/node/main.js",
     "db:init": "psql \"$DATABASE_URL\" -f db/schema.sql",
     "experiment:stale-cache": "tsx --env-file-if-exists=.env --import ./src/instrument.ts experiments/stale-cache.ts",
+    "demo": "AGENT_MODEL=mock DATABASE_URL=${DATABASE_URL:-postgres://postgres:echotrace@localhost:5433/echotrace} tsx --import ./src/instrument.ts experiments/stale-cache.ts",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },

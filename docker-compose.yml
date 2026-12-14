@@ -1,0 +1,14 @@
+# Postgres for the demo and the tests, schema included: docker compose up -d --wait
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_PASSWORD: echotrace
+      POSTGRES_DB: echotrace
+    ports: ["5433:5432"]
+    volumes: ["./db/schema.sql:/docker-entrypoint-initdb.d/schema.sql:ro"]
+    healthcheck:
+      # Over TCP: during init the server listens only on its socket, so this waits for the schema.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d echotrace"]
+      interval: 2s
+      retries: 30
